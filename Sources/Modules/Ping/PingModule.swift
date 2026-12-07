@@ -47,12 +47,17 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
     /// When the current state began: shown as "since 14:02" while offline.
     private(set) var stateSince: Date?
     private(set) var host: String?
+    /// When the last reply or failure came back: shown as "checked 12s ago".
+    private(set) var lastCheckAt: Date?
     private let probe = PingProbe()
     private let queue = DispatchQueue(label: "mdeck.ping", qos: .utility)
     private var generation = 0
     private var checking = false
     private var item: NSStatusItem?
     private var timer: Timer?
+    /// Refreshes the "checked Xs ago" text once a second.
+    private var ticker: Timer?
+    private weak var menuStatus: NSMenuItem?
     private var wakeObserver: NSObjectProtocol?
     private weak var settingsView: PingSettingsView?
 
@@ -78,6 +83,15 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
         }
         resetState()
         restartTimer()
+        // Not tied to `generation`: a target change bumps it, and stop() invalidates the ticker.
+        let ticker = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, self.isRunning, self.state == .online, self.consecutiveFailures == 0 else { return }
+            self.refreshText()
+            self.settingsView?.syncStatus()
+        }
+        ticker.tolerance = 0.2
+        RunLoop.main.add(ticker, forMode: .common)
+        self.ticker = ticker
         checkNow()
         ModuleManager.shared.noteChange()
     }
@@ -87,6 +101,7 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
         isRunning = false
         generation += 1
         timer?.invalidate(); timer = nil
+        ticker?.invalidate(); ticker = nil
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         wakeObserver = nil
         // Kill the ping in flight, then drain: disabling leaves no process behind.
@@ -111,6 +126,7 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
         consecutiveFailures = 0
         stateSince = nil
         host = nil
+        lastCheckAt = nil
     }
 
     private func restartTimer() {
@@ -150,6 +166,7 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
 
     private func record(_ result: PingResult) {
         lastResult = result
+        lastCheckAt = Date()
         if result.ok {
             consecutiveFailures = 0
             setState(.online)
@@ -209,19 +226,14 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
             if consecutiveFailures > 0 {
                 return "Online · \(consecutiveFailures) missed \(consecutiveFailures == 1 ? "reply" : "replies") from \(targetLabel)"
             }
-            if let latency = lastResult?.latency {
-                return "Online · \(targetLabel) replied in \(Self.milliseconds(latency))"
+            if let lastCheckAt {
+                return "Online · checked \(max(0, Int(Date().timeIntervalSince(lastCheckAt))))s ago"
             }
-            return "Online · \(targetLabel) replies"
+            return "Online"
         case .offline:
             let since = stateSince.map { " since " + DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short) } ?? ""
             return "Offline · \(lastResult?.detail ?? "No reply") from \(targetLabel)\(since)"
         }
-    }
-
-    static func milliseconds(_ seconds: TimeInterval) -> String {
-        let ms = seconds * 1000
-        return ms < 10 ? String(format: "%.1f ms", ms) : String(format: "%.0f ms", ms)
     }
 
     // MARK: - Menu bar dot
@@ -239,10 +251,17 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
             button.image = Self.dot(Self.resolved(dotColor, in: button.effectiveAppearance), width: Self.itemWidth)
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleNone
-            button.toolTip = "Ping — \(statusText ?? "")"
-            button.setAccessibilityLabel("Ping — \(statusText ?? "")")
         }
+        refreshText()
         settingsView?.sync()
+    }
+
+    /// Text only, without redrawing the dot: also run every second for the "checked Xs ago" age.
+    private func refreshText() {
+        let text = statusText ?? ""
+        item?.button?.toolTip = "Ping — \(text)"
+        item?.button?.setAccessibilityLabel("Ping — \(text)")
+        menuStatus?.title = statusText ?? "Ping"
     }
 
     /// The dot is rasterized and cached by AppKit, so a dynamic system colour is resolved first
@@ -279,6 +298,7 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
         let status = NSMenuItem(title: statusText ?? "Ping", action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
+        menuStatus = status
         menu.addItem(.separator())
         menu.addItem(action("Check Now", #selector(checkNow)))
         menu.addItem(action("Ping Settings…", #selector(openSettings)))
@@ -304,7 +324,7 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
 
     #if DEBUG
     var hasResources: Bool {
-        item != nil || timer != nil || wakeObserver != nil || checking || probe.isPinging
+        item != nil || timer != nil || ticker != nil || wakeObserver != nil || checking || probe.isPinging
     }
     var debugStatusItem: NSStatusItem? { item }
     var debugIsChecking: Bool { checking }

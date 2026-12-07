@@ -69,6 +69,16 @@ extension PingModule {
         start()
         expect(isRunning && firstItem != nil && debugStatusItem === firstItem, "duplicate start owns one status item")
         expect(wait(3) { state == .online } && debugStatusItem?.button?.image != nil, "reachable host turns online")
+        PingPrefs.interval = 60
+        PingPrefs.host = "localhost"
+        settingsChanged(target: true)
+        _ = wait(3) { state == .online }
+        _ = wait(2.5) { false }
+        let tip = debugStatusItem?.button?.toolTip ?? ""
+        expect(tip.hasPrefix("Ping — Online · checked ") && tip.hasSuffix("s ago") && !tip.contains("checked 0s"),
+               "online status ages every second after a target change (\(tip))")
+        PingPrefs.interval = 1
+        settingsChanged(interval: true)
 
         PingPrefs.host = "192.0.2.1"
         settingsChanged(target: true)

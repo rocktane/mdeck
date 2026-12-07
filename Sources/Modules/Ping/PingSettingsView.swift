@@ -114,6 +114,11 @@ final class PingSettingsView: NSView, NSTextFieldDelegate {
             ? .systemRed : .secondaryLabelColor
     }
 
+    /// The status line only: refreshed every second while the age of the last check is shown.
+    func syncStatus() {
+        liveStatus.stringValue = module?.statusText ?? " "
+    }
+
     func controlTextDidEndEditing(_ obj: Notification) { hostCommitted() }
 
     @objc private func hostCommitted() {
