@@ -68,6 +68,7 @@ enum Debug {
             guard let monitor = ModuleManager.shared.module(id: "appmonitor") as? AppMonitorModule else { return true }
             let cpuUnitsValid = AppSampler.debugVerifyCPUTimeUnits()
             print(cpuUnitsValid ? "CPU time units PASSED" : "CPU time units FAILED")
+            monitor.debugDetailed = true
             monitor.start()
             DispatchQueue.main.asyncAfter(deadline: .now() + max(3, AppMonitorPrefs.refreshInterval + 0.5)) {
                 let snapshot = monitor.snapshot

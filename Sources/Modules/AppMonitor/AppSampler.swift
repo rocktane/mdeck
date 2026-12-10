@@ -63,7 +63,21 @@ final class AppSampler {
     static func appURL(for path: String) -> URL? {
         let parts = path.split(separator: "/")
         guard let index = parts.firstIndex(where: { $0.hasSuffix(".app") }) else { return nil }
-        return URL(fileURLWithPath: "/" + parts[...index].joined(separator: "/"))
+        // A bundle is a directory: saying so spares an lstat per process and refresh.
+        return URL(fileURLWithPath: "/" + parts[...index].joined(separator: "/"), isDirectory: true)
+    }
+
+    /// The panel was closed: the next per-process sample starts a new CPU baseline.
+    func resetProcesses() {
+        previous = [:]
+        timestamp = nil
+    }
+
+    /// Host-wide CPU and memory only: what the menu bar gauges draw.
+    func sampleHost() -> AppMonitorSnapshot {
+        var result = AppMonitorSnapshot()
+        sampleHost(into: &result)
+        return result
     }
 
     /// Root-owned and other users' processes refuse `proc_pid_rusage`; `/bin/ps` is setuid root
@@ -116,6 +130,7 @@ final class AppSampler {
         var samples: [pid_t: Sample] = [:]
         var memories: [pid_t: UInt64] = [:]
         var restricted: [pid_t] = []
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         for pid in pids.prefix(max(0, min(Int(count), capacity))) where pid > 0 {
             var info = proc_bsdinfo()
             let size = Int32(MemoryLayout.size(ofValue: info))
@@ -132,7 +147,6 @@ final class AppSampler {
                 let start = kinfo.kp_proc.p_un.__p_starttime
                 births[pid] = UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
             }
-            var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
             if proc_pidpath(pid, &path, UInt32(path.count)) > 0 {
                 let string = String(cString: path)
                 paths[pid] = string
@@ -168,7 +182,7 @@ final class AppSampler {
                 } else {
                     owner = result.apps.count
                     serviceIndex[service.key] = owner
-                    result.apps.append(MonitoredApp(url: URL(fileURLWithPath: service.key), name: service.name,
+                    result.apps.append(MonitoredApp(url: URL(fileURLWithPath: service.key, isDirectory: service.key.hasSuffix(".app")), name: service.name,
                                                     icon: serviceIcon, roots: [], isService: true))
                 }
             } else { continue }
@@ -179,6 +193,11 @@ final class AppSampler {
             }
         }
         previous = samples
+        sampleHost(into: &result)
+        return result
+    }
+
+    private func sampleHost(into result: inout AppMonitorSnapshot) {
         let host = mach_host_self()
         defer { mach_port_deallocate(mach_task_self_, host) }
         var load = host_cpu_load_info()
@@ -204,6 +223,5 @@ final class AppSampler {
             let used = Double(vm.active_count) + Double(vm.wire_count) + Double(vm.compressor_page_count)
             result.memory = min(1, used * Double(vm_kernel_page_size) / Double(ProcessInfo.processInfo.physicalMemory))
         }
-        return result
     }
 }

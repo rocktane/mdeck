@@ -31,6 +31,16 @@ final class AppMonitorModule: NSObject, Module {
     /// Bundle icons of services living inside an `.app`, looked up once on the main thread.
     private var serviceIcons: [String: NSImage] = [:]
     private lazy var genericServiceIcon = NSWorkspace.shared.icon(for: .unixExecutable)
+    /// The panel was asked for: it appears with the first per-application sample.
+    private var pendingOpen = false
+    /// The previous refresh sampled every process, so CPU differences can continue from it.
+    private var lastWasDetailed = false
+    /// What the gauges show now: the image is not redrawn while this is unchanged.
+    private var iconKey: [Int]?
+    #if DEBUG
+    /// `--appmonitor-test`: sample applications without opening the panel.
+    var debugDetailed = false
+    #endif
     var hasResources: Bool { timer != nil || item != nil || panel != nil || sampler != nil || sampling || spacingObserver != nil }
 
     func start() {
@@ -66,6 +76,9 @@ final class AppMonitorModule: NSObject, Module {
         isRunning = false
         generation += 1
         timer?.invalidate(); timer = nil
+        pendingOpen = false
+        lastWasDetailed = false
+        iconKey = nil
         panel?.dispose(); panel = nil
         if let spacingObserver { NotificationCenter.default.removeObserver(spacingObserver) }
         spacingObserver = nil
@@ -79,37 +92,92 @@ final class AppMonitorModule: NSObject, Module {
         snapshot = AppMonitorSnapshot()
     }
 
+    /// Per-application rankings are only on screen in the panel. While it is closed — nearly
+    /// always — a refresh reads the two host-wide counters the gauges draw and nothing else: no
+    /// walk over every process, no LaunchServices round trip on the main thread, no `/bin/ps`.
+    private var wantsDetail: Bool {
+        #if DEBUG
+        if debugDetailed { return true }
+        #endif
+        return pendingOpen || panel?.isVisible == true
+    }
+
     private func collect() {
         guard isRunning, !sampling, let sampler else { return }
         sampling = true
         let token = generation
-        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.bundleURL != nil && !$0.isTerminated }
-        let groups = Dictionary(grouping: running, by: { $0.bundleURL!.path })
-        let apps = groups.values.map { roots -> MonitoredApp in
-            let app = roots[0]
-            return MonitoredApp(url: app.bundleURL!, name: app.localizedName ?? app.bundleURL!.deletingPathExtension().lastPathComponent,
-                                icon: app.icon ?? NSWorkspace.shared.icon(forFile: app.bundleURL!.path), roots: roots)
+        let detailed = wantsDetail
+        // Differences against a sample taken before the panel was closed would average CPU
+        // over the whole time it was closed: start over, and show "Measuring…" for a second.
+        let fresh = detailed && !lastWasDetailed
+        lastWasDetailed = detailed
+        var apps: [MonitoredApp] = []
+        if detailed {
+            let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.bundleURL != nil && !$0.isTerminated }
+            let groups = Dictionary(grouping: running, by: { $0.bundleURL!.path })
+            apps = groups.values.map { roots -> MonitoredApp in
+                let app = roots[0]
+                return MonitoredApp(url: app.bundleURL!, name: app.localizedName ?? app.bundleURL!.deletingPathExtension().lastPathComponent,
+                                    icon: app.icon ?? NSWorkspace.shared.icon(forFile: app.bundleURL!.path), roots: roots)
+            }
         }
         let services = AppMonitorPrefs.showServices
         let serviceIcon = genericServiceIcon
         queue.async { [weak self] in
-            var snapshot = sampler.sample(apps: apps, services: services, serviceIcon: serviceIcon)
+            var snapshot: AppMonitorSnapshot
+            if detailed {
+                if fresh { sampler.resetProcesses() }
+                snapshot = sampler.sample(apps: apps, services: services, serviceIcon: serviceIcon)
+            } else {
+                snapshot = sampler.sampleHost()
+            }
             DispatchQueue.main.async {
                 guard let self, self.isRunning, self.generation == token else { return }
                 self.sampling = false
+                guard detailed else {
+                    self.snapshot.cpu = snapshot.cpu
+                    self.snapshot.memory = snapshot.memory
+                    self.updateIcon()
+                    // The panel was asked for while this gauge-only refresh was running.
+                    if self.pendingOpen { self.collect() }
+                    return
+                }
                 for index in snapshot.apps.indices where snapshot.apps[index].isService && snapshot.apps[index].url.pathExtension == "app" {
                     snapshot.apps[index].icon = self.icon(forBundle: snapshot.apps[index].url.path)
                 }
                 self.snapshot = snapshot
                 self.updateIcon()
+                self.showPendingPanel()
                 self.panel?.update(snapshot)
+                // The first sample after opening has no CPU differences yet: follow up quickly
+                // rather than after a whole refresh interval.
+                if !snapshot.ready {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                        guard let self, self.generation == token else { return }
+                        self.collect()
+                    }
+                }
             }
         }
+    }
+
+    private func showPendingPanel() {
+        guard pendingOpen else { return }
+        pendingOpen = false
+        guard let button = item?.button, let panel else { return }
+        panel.update(snapshot)
+        panel.show(under: button)
     }
 
     func updateIcon() {
         let mode = AppMonitorPrefs.gauges
         let values = mode == 0 ? [snapshot.cpu] : mode == 1 ? [snapshot.memory] : [snapshot.cpu, snapshot.memory]
+        item?.button?.toolTip = String(format: "App Monitor · CPU %.0f%% · Memory %.0f%%", snapshot.cpu * 100, snapshot.memory * 100)
+        // A bar is 14 pt tall, 28 pixels on a Retina display: an unchanged pixel height needs
+        // no new image, and no menu bar redraw.
+        let key = [mode, StatusItemSpacing.flushLeading ? 1 : 0] + values.map { Int((min(1, max(0, $0)) * 28).rounded()) }
+        guard key != iconKey else { return }
+        iconKey = key
         let image = NSImage(size: NSSize(width: values.count == 2 ? 21 : 11, height: 18), flipped: false) { rect in
             for (index, value) in values.enumerated() {
                 let bar = NSRect(x: CGFloat(index * 10) + 1, y: 1, width: 7, height: 16)
@@ -122,7 +190,6 @@ final class AppMonitorModule: NSObject, Module {
         }
         image.isTemplate = true
         StatusItemSpacing.setImage(image, of: item)
-        item?.button?.toolTip = String(format: "App Monitor · CPU %.0f%% · Memory %.0f%%", snapshot.cpu * 100, snapshot.memory * 100)
         item?.button?.setAccessibilityLabel("App Monitor")
     }
 
@@ -147,8 +214,14 @@ final class AppMonitorModule: NSObject, Module {
         let excluded = panel.debugVerifyStatusClickExclusion()
         button.performClick(nil)
         let hidden = !panel.isVisible
+        // Opening waits for a per-application sample, then a quick CPU follow-up.
+        let gaugeOnly = !lastWasDetailed
         button.performClick(nil)
-        return sizing && excluded && hidden && panel.isVisible
+        let deadline = Date().addingTimeInterval(3)
+        while !panel.isVisible && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        let opened = panel.isVisible && lastWasDetailed && !snapshot.apps.isEmpty
+        while !snapshot.ready && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        return sizing && excluded && hidden && gaugeOnly && opened && snapshot.ready
     }
     func debugVerifyPinning() -> Bool {
         debugShowPanel()
@@ -172,11 +245,11 @@ final class AppMonitorModule: NSObject, Module {
             SettingsWindowController.shared.show(page: id)
             return
         }
-        if panel?.isVisible == true { panel?.close(); return }
-        guard let button = item?.button else { return }
+        if panel?.isVisible == true || pendingOpen { pendingOpen = false; panel?.close(); return }
+        guard item?.button != nil else { return }
         if panel == nil { panel = AppMonitorPanel() }
-        panel?.update(snapshot)
-        panel?.show(under: button)
+        pendingOpen = true
+        collect()
     }
 
     func makeSettingsView() -> NSView {
