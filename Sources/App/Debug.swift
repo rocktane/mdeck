@@ -69,7 +69,7 @@ enum Debug {
                 let snapshot = monitor.snapshot
                 print("CPU: \(snapshot.cpu * 100)% Memory: \(snapshot.memory * 100)% Ready: \(snapshot.ready)")
                 for app in snapshot.apps.sorted(by: { $0.memory > $1.memory }) {
-                    print("\(app.name): CPU \(app.cpu)% Memory \(app.memory) Processes \(app.count)")
+                    print("\(app.name)\(app.isService ? " [service]" : ""): CPU \(app.cpu)% Memory \(app.memory) Processes \(app.count)")
                 }
                 if let path = value(after: "--appmonitor-snapshot") {
                     monitor.debugShowPanel()
@@ -79,7 +79,11 @@ enum Debug {
                         NSApp.terminate(nil)
                     }
                 } else {
-                    let valid = cpuUnitsValid && snapshot.ready && !snapshot.apps.isEmpty && snapshot.cpu.isFinite && (0...1).contains(snapshot.cpu) && (0...1).contains(snapshot.memory)
+                    // WindowServer is root-owned: seeing it with memory proves the ps fallback works.
+                    let services = !AppMonitorPrefs.showServices
+                        || snapshot.apps.contains { $0.isService && $0.name == "WindowServer" && $0.memory > 0 }
+                    print(services ? "Services PASSED" : "Services FAILED")
+                    let valid = services && cpuUnitsValid && snapshot.ready && !snapshot.apps.isEmpty && snapshot.cpu.isFinite && (0...1).contains(snapshot.cpu) && (0...1).contains(snapshot.memory)
                     monitor.stop()
                     print(valid && !monitor.hasResources ? "ALL PASSED" : "FAILED")
                     exit(valid && !monitor.hasResources ? 0 : 1)

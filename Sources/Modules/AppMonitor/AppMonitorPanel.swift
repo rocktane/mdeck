@@ -24,6 +24,8 @@ private final class MonitorAppRow: NSView {
     private let processes = NSTextField(labelWithString: "")
     private var tracking: NSTrackingArea?
     private var hovered = false
+    /// Services have no application to ask to quit, so their rows never show the buttons.
+    private let quittable: Bool
     private var normalTextLimit: NSLayoutConstraint!
     private var hoverTextLimit: NSLayoutConstraint!
 
@@ -31,6 +33,7 @@ private final class MonitorAppRow: NSView {
         let quitButton = MonitorButton("Quit", handler: quit)
         let forceButton = MonitorButton("Force Quit", handler: force)
         actions = NSStackView(views: [quitButton, forceButton])
+        quittable = !app.isService
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -95,7 +98,9 @@ private final class MonitorAppRow: NSView {
 
     func update(app: MonitoredApp, metric: String) {
         value.stringValue = metric
-        processes.stringValue = "\(app.count) \(app.count == 1 ? "process" : "processes")"
+        let count = "\(app.count) \(app.count == 1 ? "process" : "processes")"
+        processes.stringValue = app.isService ? "Service · " + count : count
+        toolTip = app.isService ? app.url.path : nil
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -111,9 +116,10 @@ private final class MonitorAppRow: NSView {
     override func mouseExited(with event: NSEvent) { setHovered(false) }
     func setHovered(_ value: Bool) {
         hovered = value
-        actions.isHidden = !value
-        normalTextLimit.isActive = !value
-        hoverTextLimit.isActive = value
+        let showActions = value && quittable
+        actions.isHidden = !showActions
+        normalTextLimit.isActive = !showActions
+        hoverTextLimit.isActive = showActions
         refreshBackground()
     }
     override func viewDidChangeEffectiveAppearance() {
