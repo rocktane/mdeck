@@ -15,6 +15,10 @@ import Cocoa
 ///   --clean-url <url>                          what Clean Links does with a link
 ///   --cleanlinks-hud <path>                    Clean Links' notice
 ///   --appearance dark|light
+///   --soak-appmonitor-panel [--render]         keep running with App Monitor's panel created but
+///                                              closed (`--render`: refreshed as if open), to
+///                                              watch memory with `heap`/`footprint`
+///   --soak-settings <page>                     keep running with a settings page built, hidden
 enum Debug {
     static func handleFlags() -> Bool {
         let args = CommandLine.arguments
@@ -154,6 +158,16 @@ enum Debug {
             print("dock frame:", DockMover.dockFrame().map { "\($0)" } ?? "unavailable (Accessibility?)")
             print("dock display:", DockMover.dockDisplay(in: displays)?.name ?? "?")
             NSApp.terminate(nil)
+            return true
+        }
+        if args.contains("--soak-appmonitor-panel") {
+            (ModuleManager.shared.module(id: "appmonitor") as? AppMonitorModule)?
+                .debugCreateHiddenPanel(render: args.contains("--render"))
+            return true
+        }
+        if let page = value(after: "--soak-settings") {
+            // Keeps running with the page built in a hidden settings window.
+            SettingsWindowController.shared.debugBuildHidden(page: page)
             return true
         }
         if let path = value(after: "--snapshot-settings") {

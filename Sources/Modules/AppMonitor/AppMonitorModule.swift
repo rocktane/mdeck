@@ -134,6 +134,11 @@ final class AppMonitorModule: NSObject, Module {
         panel?.show(under: button)
     }
     var debugPanel: NSWindow? { panel }
+    /// The panel as it is after being opened then closed: it exists, but is not on screen.
+    func debugCreateHiddenPanel(render: Bool) {
+        if panel == nil { panel = AppMonitorPanel() }
+        panel?.debugAlwaysRender = render
+    }
     var debugStatusItem: NSStatusItem? { item }
     func debugVerifyPanelBehavior() -> Bool {
         debugShowPanel()

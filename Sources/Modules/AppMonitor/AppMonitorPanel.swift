@@ -1,7 +1,7 @@
 import Cocoa
 
 private final class MonitorButton: NSButton {
-    private let handler: () -> Void
+    var handler: () -> Void
     init(_ title: String, handler: @escaping () -> Void) {
         self.handler = handler
         super.init(frame: .zero)
@@ -17,31 +17,40 @@ private final class MonitorButton: NSButton {
 }
 
 /// A stable row: hover changes visibility, never the row's layout or application target.
+///
+/// The panel builds its rows once and reconfigures them with whichever application they show.
+/// Rebuilding them at every refresh leaked: AppKit keeps the dependency contexts that each new
+/// control registers for its computed properties (control metrics, environment) attached to
+/// the long-lived panel — about 70 objects per refresh, gigabytes after weeks.
 private final class MonitorAppRow: NSView {
     let value = NSTextField(labelWithString: "")
     let name = NSTextField(labelWithString: "")
     let actions: NSStackView
+    private let icon = NSImageView()
     private let processes = NSTextField(labelWithString: "")
+    private let quitButton: MonitorButton
+    private let forceButton: MonitorButton
     private var tracking: NSTrackingArea?
     private var hovered = false
     /// Services have no application to ask to quit, so their rows never show the buttons.
-    private let quittable: Bool
+    private var quittable = false
     private var normalTextLimit: NSLayoutConstraint!
     private var hoverTextLimit: NSLayoutConstraint!
+    /// What the row shows, and what its buttons act on.
+    private(set) var app: MonitoredApp?
+    private(set) var identity: String?
 
-    init(app: MonitoredApp, quit: @escaping () -> Void, force: @escaping () -> Void) {
-        let quitButton = MonitorButton("Quit", handler: quit)
-        let forceButton = MonitorButton("Force Quit", handler: force)
+    init(action: @escaping (MonitoredApp, _ force: Bool) -> Void) {
+        quitButton = MonitorButton("Quit") {}
+        forceButton = MonitorButton("Force Quit") {}
         actions = NSStackView(views: [quitButton, forceButton])
-        quittable = !app.isService
         super.init(frame: .zero)
+        quitButton.handler = { [weak self] in if let app = self?.app { action(app, false) } }
+        forceButton.handler = { [weak self] in if let app = self?.app { action(app, true) } }
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.cornerRadius = 10
-        let icon = NSImageView()
-        icon.image = app.icon
         icon.imageScaling = .scaleProportionallyUpOrDown
-        name.stringValue = app.name
         name.font = .systemFont(ofSize: 12, weight: .medium)
         name.lineBreakMode = .byTruncatingTail
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -59,11 +68,6 @@ private final class MonitorAppRow: NSView {
         value.setContentHuggingPriority(.required, for: .horizontal)
         actions.orientation = .vertical
         actions.spacing = 2
-        quitButton.setAccessibilityLabel("Quit \(app.name)")
-        forceButton.setAccessibilityLabel("Force Quit \(app.name)")
-        let ownApp = app.roots.contains { $0.processIdentifier == getpid() }
-        quitButton.isEnabled = !ownApp
-        forceButton.isEnabled = !ownApp
         for view in [icon, details, value, actions] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
@@ -91,16 +95,30 @@ private final class MonitorAppRow: NSView {
         hoverTextLimit = details.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -8)
         normalTextLimit.isActive = true
         actions.isHidden = true
-        update(app: app, metric: "")
         refreshBackground()
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(app: MonitoredApp, metric: String) {
-        value.stringValue = metric
+    /// Only what changed is set: an unchanged label is not invalidated.
+    func show(_ app: MonitoredApp, identity: String, metric: String) {
+        self.app = app
+        if identity != self.identity {
+            self.identity = identity
+            icon.image = app.icon
+            name.stringValue = app.name
+            quitButton.setAccessibilityLabel("Quit \(app.name)")
+            forceButton.setAccessibilityLabel("Force Quit \(app.name)")
+            let ownApp = app.roots.contains { $0.processIdentifier == getpid() }
+            quitButton.isEnabled = !ownApp
+            forceButton.isEnabled = !ownApp
+            quittable = !app.isService
+            toolTip = app.isService ? app.url.path : nil
+            setHovered(hovered)
+        }
+        if value.stringValue != metric { value.stringValue = metric }
         let count = "\(app.count) \(app.count == 1 ? "process" : "processes")"
-        processes.stringValue = app.isService ? "Service · " + count : count
-        toolTip = app.isService ? app.url.path : nil
+        let detail = app.isService ? "Service · " + count : count
+        if processes.stringValue != detail { processes.stringValue = detail }
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -115,8 +133,9 @@ private final class MonitorAppRow: NSView {
     override func mouseEntered(with event: NSEvent) { setHovered(true) }
     override func mouseExited(with event: NSEvent) { setHovered(false) }
     func setHovered(_ value: Bool) {
-        hovered = value
         let showActions = value && quittable
+        guard value != hovered || actions.isHidden == showActions else { return }
+        hovered = value
         actions.isHidden = !showActions
         normalTextLimit.isActive = !showActions
         hoverTextLimit.isActive = showActions
@@ -152,7 +171,13 @@ final class AppMonitorPanel: NSPanel {
     private let cpuTitle = NSTextField(labelWithString: "CPU")
     private let memoryTitle = NSTextField(labelWithString: "Memory")
     private var rowIDs: [[String]] = [[], []]
+    /// At most six per column, created on first need and then only shown, hidden and reconfigured.
     private var rows: [[MonitorAppRow]] = [[], []]
+    private lazy var emptyLabels = [cpuList, memoryList].map { list -> NSTextField in
+        let label = NSTextField(labelWithString: "No applications to display.")
+        list.addView(label, in: .top)
+        return label
+    }
     private var latest = AppMonitorSnapshot()
 
     /// Two 296 pt columns: room for an icon, a readable name and "12.50 GB", or on hover for the
@@ -256,6 +281,8 @@ final class AppMonitorPanel: NSPanel {
 
     func show(under button: NSStatusBarButton) {
         guard let window = button.window else { return }
+        // Refreshes are skipped while the panel is closed: catch up before measuring the frame.
+        render()
         statusWindow = window
         statusButton = button
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
@@ -292,22 +319,29 @@ final class AppMonitorPanel: NSPanel {
                          roots: [], cpu: Double(index), memory: UInt64(8 - index), count: 1)
         }
         let top = frame.maxY
+        func update(_ snapshot: AppMonitorSnapshot) { latest = snapshot; render() }
+        func shown(_ column: Int) -> [MonitorAppRow] { rows[column].filter { !$0.isHidden } }
         update(AppMonitorSnapshot(apps: apps, ready: true))
         let sixHeight = frame.height
-        let capped = rows.allSatisfy { $0.count == 6 }
+        let built = rows.map(\.count)
+        let capped = (0..<2).allSatisfy { shown($0).count == 6 }
             && rowIDs[0].first?.hasPrefix(apps[7].url.path) == true
             && rowIDs[1].first?.hasPrefix(apps[0].url.path) == true
+            && shown(0).first?.app?.name == "Fixture 7" && shown(1).first?.app?.name == "Fixture 0"
         update(AppMonitorSnapshot(apps: Array(apps.prefix(3)), ready: true))
-        let shrunk = rows.allSatisfy { $0.count == 3 } && frame.height < sixHeight && frame.maxY == top
+        let shrunk = (0..<2).allSatisfy { shown($0).count == 3 } && frame.height < sixHeight && frame.maxY == top
         update(AppMonitorSnapshot())
-        let empty = rows.allSatisfy { $0.isEmpty } && frame.height < sixHeight
+        let empty = (0..<2).allSatisfy { shown($0).isEmpty && !emptyLabels[$0].isHidden } && frame.height < sixHeight
+        // Rows are reused rather than rebuilt (rebuilding leaked AppKit dependency contexts).
+        update(AppMonitorSnapshot(apps: apps, ready: true))
+        let reused = rows.map(\.count) == built && emptyLabels.allSatisfy(\.isHidden)
         // Realistic maxima stay whole beside a long name, with and without the quit buttons.
         let wide = MonitoredApp(url: URL(fileURLWithPath: "/tmp/MonitorFixtureWide.app"),
                                 name: "An Application With A Very Long Name", icon: NSImage(size: NSSize(width: 40, height: 40)),
                                 roots: [], cpu: 100, memory: 12_500 * 1_048_576, count: 12)
         update(AppMonitorSnapshot(apps: [wide], ready: true))
         var fits = frame.width == Self.width
-        for row in rows.joined() {
+        for row in rows.joined() where !row.isHidden {
             for hovered in [false, true] {
                 row.setHovered(hovered)
                 contentView?.layoutSubtreeIfNeeded()
@@ -321,7 +355,7 @@ final class AppMonitorPanel: NSPanel {
         }
         update(saved)
         if wasVisible { orderFrontRegardless() }
-        return capped && shrunk && empty && fits
+        return capped && shrunk && empty && reused && fits
     }
 
     func debugVerifyPinning() -> Bool {
@@ -352,8 +386,22 @@ final class AppMonitorPanel: NSPanel {
     }
     func dispose() { close(); cpuList.arrangedSubviews.forEach { $0.removeFromSuperview() }; memoryList.arrangedSubviews.forEach { $0.removeFromSuperview() } }
 
+    /// Every refresh lands here; nothing is laid out while the panel is closed.
     func update(_ snapshot: AppMonitorSnapshot) {
         latest = snapshot
+        #if DEBUG
+        if debugAlwaysRender { return render() }
+        #endif
+        guard isVisible else { return }
+        render()
+    }
+    #if DEBUG
+    /// Soak tests: exercise the open panel's refresh path without putting it on screen.
+    var debugAlwaysRender = false
+    #endif
+
+    private func render() {
+        let snapshot = latest
         guard !confirming else { return }
         cpuTitle.stringValue = snapshot.ready ? String(format: "CPU · %.0f%%", snapshot.cpu * 100) : "CPU · Measuring…"
         memoryTitle.stringValue = String(format: "Memory · %.0f%%", snapshot.memory * 100)
@@ -374,25 +422,23 @@ final class AppMonitorPanel: NSPanel {
                 apps.sort { (order[identity($0)] ?? Int.max) < (order[identity($1)] ?? Int.max) }
             }
             let ids = apps.map { $0.url.path + ":" + $0.roots.map { String($0.processIdentifier) }.sorted().joined(separator: ",") }
-            // Preserve buttons and scroll position when the order is unchanged.
-            if ids != rowIDs[column] || list.arrangedSubviews.isEmpty {
-                list.arrangedSubviews.forEach { list.removeArrangedSubview($0); $0.removeFromSuperview() }
-                rows[column] = []
-                rowIDs[column] = ids
-                for app in apps {
-                    let row = MonitorAppRow(app: app,
-                        quit: { [weak self] in self?.terminate(app, force: false) },
-                        force: { [weak self] in self?.terminate(app, force: true) })
-                    rows[column].append(row)
-                    list.addView(row, in: .top)
-                    row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
-                }
-                if apps.isEmpty { list.addView(NSTextField(labelWithString: "No applications to display."), in: .top) }
+            rowIDs[column] = ids
+            while rows[column].count < apps.count {
+                let row = MonitorAppRow { [weak self] app, force in self?.terminate(app, force: force) }
+                rows[column].append(row)
+                list.addView(row, in: .top)
+                row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
             }
-            for (app, row) in zip(apps, rows[column]) {
+            for (index, row) in rows[column].enumerated() {
+                let shown = index < apps.count
+                if row.isHidden == shown { row.isHidden = !shown }
+                guard shown else { continue }
+                let app = apps[index]
                 let value = column == 0 ? (snapshot.ready ? String(format: "%.1f%%", min(100, app.cpu)) : "Measuring…") : Self.formatMemory(app.memory)
-                row.update(app: app, metric: value)
+                row.show(app, identity: ids[index], metric: value)
             }
+            let empty = emptyLabels[column]
+            if empty.isHidden != !apps.isEmpty { empty.isHidden = !apps.isEmpty }
         }
         let count = min(6, snapshot.apps.count)
         let rowsHeight = count == 0 ? 32 : CGFloat(count * 64 + (count - 1) * 6)

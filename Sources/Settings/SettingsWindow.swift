@@ -63,6 +63,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.makeFirstResponder(nil)
     }
 
+    #if DEBUG
+    /// Builds a page in the (never shown) window, like a settings window opened then closed.
+    func debugBuildHidden(page: String) { showPage(page) }
+    #endif
+
     private func showPage(_ page: String) {
         let page = page == "general" || ModuleManager.shared.module(id: page) != nil ? page : "general"
         AppPrefs.lastSettingsPage = page
