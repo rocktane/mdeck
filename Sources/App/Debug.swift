@@ -18,7 +18,8 @@ import Cocoa
 ///   --soak-appmonitor-panel [--render]         keep running with App Monitor's panel created but
 ///                                              closed (`--render`: refreshed as if open), to
 ///                                              watch memory with `heap`/`footprint`
-///   --soak-settings <page>                     keep running with a settings page built, hidden
+///   --soak-settings <page> [--note-change-hz <n>] keep running with a settings page built, hidden,
+///                                              optionally posting n status changes a second
 ///
 /// Environment: `MDECK_TRACE_LAUNCH=1` prints launch timings; `MDECK_LAUNCH_PAUSE=<s>` sleeps
 /// before NSApplication starts, so `sample` can attach for the launch.
@@ -200,6 +201,11 @@ enum Debug {
         if let page = value(after: "--soak-settings") {
             // Keeps running with the page built in a hidden settings window.
             SettingsWindowController.shared.debugBuildHidden(page: page)
+            if let hz = value(after: "--note-change-hz").flatMap(Double.init) {
+                // Status changes as fast as asked: what the sidebar and pages do with each one.
+                let timer = Timer(timeInterval: 1 / hz, repeats: true) { _ in ModuleManager.shared.noteChange() }
+                RunLoop.main.add(timer, forMode: .common)
+            }
             return true
         }
         if let path = value(after: "--snapshot-settings") {

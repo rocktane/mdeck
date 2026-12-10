@@ -120,12 +120,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                                                name: .moduleStateDidChange, object: nil)
     }
 
+    /// Only the running dots can change: they are updated in place. Reloading the table built
+    /// new cells at every status change (Night Shift posts one per app switch), and AppKit
+    /// keeps dependency contexts for each new control attached to the long-lived window.
     @objc private func stateChanged() {
-        let selected = table.selectedRow
-        isSelectingProgrammatically = true
-        table.reloadData()
-        table.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
-        isSelectingProgrammatically = false
+        for (index, row) in rows.enumerated() {
+            guard case .page(let id) = row, let module = ModuleManager.shared.module(id: id),
+                  let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell
+            else { continue }
+            cell.setRunning(module.isRunning)
+        }
     }
 
     func select(_ page: String) {
@@ -186,6 +190,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
 /// Tile, name, and — for a module — a dot that is green while it runs.
 private final class SidebarCell: NSTableCellView {
+    private var dot: StatusDot?
+
+    func setRunning(_ running: Bool) { dot?.on = running }
+
     init(title: String, image: NSImage, running: Bool?) {
         super.init(frame: .zero)
         let icon = NSImageView(image: image)
@@ -208,6 +216,7 @@ private final class SidebarCell: NSTableCellView {
         ])
         if let running {
             let dot = StatusDot(on: running)
+            self.dot = dot
             dot.translatesAutoresizingMaskIntoConstraints = false
             addSubview(dot)
             NSLayoutConstraint.activate([
@@ -217,7 +226,6 @@ private final class SidebarCell: NSTableCellView {
                 dot.heightAnchor.constraint(equalToConstant: 7),
                 label.trailingAnchor.constraint(lessThanOrEqualTo: dot.leadingAnchor, constant: -6),
             ])
-            dot.setAccessibilityLabel(running ? "On" : "Off")
         } else {
             label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6).isActive = true
         }
@@ -227,12 +235,23 @@ private final class SidebarCell: NSTableCellView {
 }
 
 final class StatusDot: NSView {
-    private let on: Bool
+    var on: Bool {
+        didSet {
+            guard on != oldValue else { return }
+            describe()
+            needsDisplay = true
+        }
+    }
 
     init(on: Bool) {
         self.on = on
         super.init(frame: .zero)
+        describe()
+    }
+
+    private func describe() {
         toolTip = on ? "Running" : "Off"
+        setAccessibilityLabel(on ? "On" : "Off")
     }
 
     required init?(coder: NSCoder) { fatalError() }
