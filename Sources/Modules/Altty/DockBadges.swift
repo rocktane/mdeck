@@ -7,9 +7,10 @@ import ApplicationServices
 /// macOS has no API for another app's badge; the Dock exposes it on each of its items through
 /// Accessibility (`AXStatusLabel`), keyed here by the app's bundle path. That needs the
 /// Accessibility permission — without it there are simply no badges — and an IPC round-trip
-/// per Dock item, so it never runs on a summon: the switcher reads the cache, and a refresh
-/// runs in the background at each summon and every few seconds while the module runs. A late
-/// answer updates the open panel in place, like `AXStateCache`.
+/// per Dock item, so it never blocks a summon: the switcher reads the cache, and a refresh runs
+/// in the background at start and at each summon. A read takes about half a millisecond, well
+/// inside the switcher's show delay, and a late answer updates the open panel in place, like
+/// `AXStateCache`. Nothing polls in between: badges are only drawn while the switcher is up.
 final class DockBadges {
     static let shared = DockBadges()
 
@@ -17,18 +18,15 @@ final class DockBadges {
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "com.yohan.mdeck.altty.badges", qos: .userInitiated)
     private var inFlight = false
-    private var timer: Timer?
 
     /// Called on the main thread when a refresh changed at least one badge.
     var onChange: (() -> Void)?
 
     func start() {
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh() }
     }
 
     func stop() {
-        timer?.invalidate(); timer = nil
         lock.lock(); labels.removeAll(); lock.unlock()
     }
 
