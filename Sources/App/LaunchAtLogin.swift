@@ -24,7 +24,9 @@ enum LaunchAtLogin {
         // the user's login item at the build folder (and unregistering would drop it).
         return
         #else
-        try? apply(AppPrefs.launchAtLogin)
+        // A synchronous round trip to the background task manager: kept off the launch path.
+        let enabled = AppPrefs.launchAtLogin
+        DispatchQueue.global(qos: .utility).async { try? apply(enabled) }
         #endif
     }
 

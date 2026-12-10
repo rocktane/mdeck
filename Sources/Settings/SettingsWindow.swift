@@ -52,6 +52,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func show(page: String? = nil) {
         guard let window else { return }
+        AppMenu.installIfNeeded()
         showPage(page ?? AppPrefs.lastSettingsPage)
         // A Dock icon and a menu bar, but only while this window is up: an agent is otherwise
         // impossible to switch back to once it loses focus. Back to .accessory on close.

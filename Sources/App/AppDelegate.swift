@@ -12,7 +12,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         LaunchTrace.mark("didFinishLaunching")
         #endif
         Theme.apply()
-        AppMenu.install()
         LaunchAtLogin.reconcile()
         statusMenu = StatusMenu()
         #if DEBUG
