@@ -8,6 +8,13 @@ if CommandLine.arguments.contains("--restore") {
     exit(0)
 }
 
+#if DEBUG
+// Lets `sample` attach before the launch work being profiled starts.
+if let pause = ProcessInfo.processInfo.environment["MDECK_LAUNCH_PAUSE"], let seconds = Double(pause) {
+    Thread.sleep(forTimeInterval: seconds)
+}
+#endif
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

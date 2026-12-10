@@ -109,6 +109,9 @@ final class ModuleManager {
     func startEnabledModules() {
         for module in modules where isEnabled(module) && !module.isRunning {
             module.start()
+            #if DEBUG
+            LaunchTrace.mark("start \(module.id)")
+            #endif
         }
         AccessibilityWatcher.shared.reevaluate()
     }

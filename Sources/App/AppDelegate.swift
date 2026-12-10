@@ -8,13 +8,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print("AXIsProcessTrusted:", Permissions.isAccessibilityTrusted)
             return NSApp.terminate(nil)
         }
+        #if DEBUG
+        LaunchTrace.mark("didFinishLaunching")
+        #endif
         Theme.apply()
         AppMenu.install()
         LaunchAtLogin.reconcile()
         statusMenu = StatusMenu()
+        #if DEBUG
+        LaunchTrace.mark("status menu")
+        #endif
         ModuleManager.shared.startEnabledModules()
 
         #if DEBUG
+        LaunchTrace.mark("modules started")
+        DispatchQueue.main.async { LaunchTrace.mark("first run loop turn") }
         if Debug.handleFlags() { return }
         #endif
 

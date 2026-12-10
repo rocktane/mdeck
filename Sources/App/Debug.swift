@@ -19,6 +19,37 @@ import Cocoa
 ///                                              closed (`--render`: refreshed as if open), to
 ///                                              watch memory with `heap`/`footprint`
 ///   --soak-settings <page>                     keep running with a settings page built, hidden
+///
+/// Environment: `MDECK_TRACE_LAUNCH=1` prints launch timings; `MDECK_LAUNCH_PAUSE=<s>` sleeps
+/// before NSApplication starts, so `sample` can attach for the launch.
+
+/// `MDECK_TRACE_LAUNCH=1`: milliseconds and CPU time from process start to each launch step,
+/// on stderr.
+enum LaunchTrace {
+    static let enabled = ProcessInfo.processInfo.environment["MDECK_TRACE_LAUNCH"] != nil
+    private static let processStart: Date = {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.size
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        sysctl(&mib, 4, &info, &size, nil, 0)
+        let tv = info.kp_proc.p_starttime
+        return Date(timeIntervalSince1970: Double(tv.tv_sec) + Double(tv.tv_usec) / 1_000_000)
+    }()
+    private static var last = Date()
+
+    static func mark(_ step: String) {
+        guard enabled else { return }
+        let now = Date()
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        let cpu = Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000
+            + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1000
+        FileHandle.standardError.write(String(format: "launch %7.1f ms  (+%6.1f)  cpu %6.1f ms  %@\n",
+            now.timeIntervalSince(processStart) * 1000, now.timeIntervalSince(last) * 1000, cpu, step).data(using: .utf8)!)
+        last = now
+    }
+}
+
 enum Debug {
     static func handleFlags() -> Bool {
         let args = CommandLine.arguments
