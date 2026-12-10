@@ -83,16 +83,9 @@ final class AppSampler {
     /// Root-owned and other users' processes refuse `proc_pid_rusage`; `/bin/ps` is setuid root
     /// and reports their CPU time (centisecond precision) and resident size in one call.
     private static func restrictedUsage(of pids: [pid_t]) -> [pid_t: (time: Double, memory: UInt64)] {
-        guard !pids.isEmpty else { return [:] }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-o", "pid=,time=,rss=", "-p", pids.map(String.init).joined(separator: ",")]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return [:] }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        guard !pids.isEmpty,
+              let (_, data) = Subprocess().run("/bin/ps", ["-o", "pid=,time=,rss=", "-p", pids.map(String.init).joined(separator: ",")])
+        else { return [:] }
         var result: [pid_t: (time: Double, memory: UInt64)] = [:]
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             let fields = line.split(separator: " ")

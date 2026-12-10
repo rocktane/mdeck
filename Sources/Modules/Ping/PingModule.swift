@@ -60,6 +60,8 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
     private weak var menuStatus: NSMenuItem?
     private var wakeObserver: NSObjectProtocol?
     private weak var settingsView: PingSettingsView?
+    /// The colour of the dot currently in the status item.
+    private var drawnColor: NSColor?
 
     func start() {
         guard !isRunning else { return }
@@ -115,6 +117,7 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
             NSStatusBar.system.removeStatusItem(item)
         }
         item = nil
+        drawnColor = nil
         resetState()
         settingsView?.sync()
         ModuleManager.shared.noteChange()
@@ -248,9 +251,14 @@ final class PingModule: NSObject, Module, NSMenuDelegate {
 
     private func refreshUI() {
         if let button = item?.button {
-            button.image = Self.dot(Self.resolved(dotColor, in: button.effectiveAppearance), width: Self.itemWidth)
-            button.imagePosition = .imageOnly
-            button.imageScaling = .scaleNone
+            // Every check lands here: the dot is only re-rasterized when its colour changed.
+            let color = Self.resolved(dotColor, in: button.effectiveAppearance)
+            if color != drawnColor {
+                drawnColor = color
+                button.image = Self.dot(color, width: Self.itemWidth)
+                button.imagePosition = .imageOnly
+                button.imageScaling = .scaleNone
+            }
         }
         refreshText()
         settingsView?.sync()

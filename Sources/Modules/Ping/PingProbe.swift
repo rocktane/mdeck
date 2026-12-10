@@ -34,55 +34,48 @@ enum PingTarget {
 /// The run is bounded by the timeout even while a host name is still being resolved.
 final class PingProbe {
     private let lock = NSLock()
-    private var process: Process?
+    /// Spawned directly rather than through `Process`, ~10x cheaper per check: see `Subprocess`.
+    private let ping = Subprocess()
+    private var pinging = false
     private var cancelled = false
 
     func run(host: String, timeout: TimeInterval) -> PingResult {
         let v6 = host.contains(":")
-        let ping = Process()
-        ping.executableURL = URL(fileURLWithPath: v6 ? "/sbin/ping6" : "/sbin/ping")
         var arguments = ["-c", "1", "-n", "-q"]
         // ping6 has no -t: the termination below bounds it.
         if !v6 { arguments += ["-t", String(max(1, Int(timeout.rounded(.up))))] }
-        ping.arguments = arguments + ["--", host]
-        let output = Pipe()
-        ping.standardOutput = output
-        ping.standardError = output
-        ping.standardInput = FileHandle.nullDevice
+        arguments += ["--", host]
 
         lock.lock()
         guard !cancelled else { lock.unlock(); return PingResult(ok: false, latency: nil, detail: "Cancelled") }
-        do {
-            try ping.run()
-        } catch {
-            lock.unlock()
-            return PingResult(ok: false, latency: nil, detail: "Could not run ping")
-        }
-        process = ping
+        pinging = true
         lock.unlock()
 
-        let deadline = DispatchWorkItem { [weak ping] in
-            if let ping, ping.isRunning { ping.terminate() }
-        }
+        let deadline = DispatchWorkItem { [ping] in ping.terminate() }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout + 0.5, execute: deadline)
-        // Read before waiting: a full pipe would otherwise block ping forever.
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        ping.waitUntilExit()
+        let result = ping.run(v6 ? "/sbin/ping6" : "/sbin/ping", arguments) { [self] in
+            lock.lock()
+            defer { lock.unlock() }
+            return !cancelled
+        }
         deadline.cancel()
         lock.lock()
-        process = nil
+        pinging = false
         let wasCancelled = cancelled
         lock.unlock()
 
+        guard let (termination, data) = result else {
+            return PingResult(ok: false, latency: nil, detail: wasCancelled ? "Cancelled" : "Could not run ping")
+        }
         let text = String(decoding: data, as: UTF8.self)
-        if ping.terminationReason == .exit, ping.terminationStatus == 0 {
+        if termination == .exit(0) {
             return PingResult(ok: true, latency: Self.latency(in: text), detail: nil)
         }
         if wasCancelled { return PingResult(ok: false, latency: nil, detail: "Cancelled") }
-        if ping.terminationReason == .uncaughtSignal || ping.terminationStatus == 2 {
+        guard case .exit(let status) = termination, status != 2 else {
             return PingResult(ok: false, latency: nil, detail: "No reply")
         }
-        if ping.terminationStatus == 68 {
+        if status == 68 {
             return PingResult(ok: false, latency: nil, detail: "Cannot resolve \(host)")
         }
         // "ping: sendto: No route to host" → "No route to host".
@@ -96,8 +89,9 @@ final class PingProbe {
     func cancel() {
         lock.lock()
         cancelled = true
-        if let process, process.isRunning { process.terminate() }
         lock.unlock()
+        // Not under `lock`: `run` asks for it inside the subprocess's lock, which this takes.
+        ping.terminate()
     }
 
     func resume() {
@@ -109,7 +103,7 @@ final class PingProbe {
     var isPinging: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return process != nil
+        return pinging
     }
 
     /// `round-trip min/avg/max/stddev = 4.969/4.969/4.969/nan ms` → 0.004969.
