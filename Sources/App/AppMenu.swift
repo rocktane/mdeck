@@ -2,11 +2,18 @@ import Cocoa
 
 /// mdeck runs as an accessory app, so it normally owns no menu bar. It only becomes a regular
 /// app — Dock icon and menu bar — while the settings window is open, and an empty menu bar
-/// would look broken, so the few items that window needs live here. Installed once at launch;
-/// harmless while the menu bar is hidden.
+/// would look broken, so the few items that window needs live here. Their key equivalents
+/// (⌘C, ⌘V, ⌘W…) also serve text fields in mdeck's panels.
+///
+/// Installed the first time a window that needs it opens, not at launch: setting the main menu
+/// makes AppKit load Writing Tools to add its Edit items, ~15 ms and ~1 MB that an agent
+/// living in the menu bar mostly never needs.
 enum AppMenu {
+    private static var installed = false
 
-    static func install() {
+    static func installIfNeeded() {
+        guard !installed else { return }
+        installed = true
         let appMenu = NSMenu(title: "mdeck")
         appMenu.addItem(withTitle: "About mdeck",
                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")

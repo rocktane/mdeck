@@ -14,6 +14,7 @@ final class KeepAwakeModule: NSObject, Module, NSMenuDelegate {
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var spacingObserver: NSObjectProtocol?
+    private var iconKey: String?
     private var generation = 0
     private var sessionPanel: KeepAwakeSessionPanel?
     private weak var settingsView: KeepAwakeSettingsView?
@@ -69,6 +70,7 @@ final class KeepAwakeModule: NSObject, Module, NSMenuDelegate {
             NSStatusBar.system.removeStatusItem(item)
         }
         item = nil
+        iconKey = nil
         publishChange()
     }
 
@@ -225,14 +227,20 @@ final class KeepAwakeModule: NSObject, Module, NSMenuDelegate {
     }
 
     private func refreshUI() {
-        let image = NSImage(systemSymbolName: assertions.ids.isEmpty ? "cup.and.saucer" : "cup.and.saucer.fill",
-                            accessibilityDescription: "Keep Awake")
-        image?.isTemplate = true
         let title = KeepAwakePrefs.showCountdown && session?.remaining != nil
             ? " " + Self.countdown(session?.remaining ?? 0) : ""
-        item?.button?.title = title
-        StatusItemSpacing.setImage(image, of: item, flush: title.isEmpty)
-        item?.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        // Runs every second with a countdown and at every module status change: the cup is
+        // only redrawn when it looks different.
+        let key = "\(assertions.ids.isEmpty) \(title) \(StatusItemSpacing.flushLeading)"
+        if key != iconKey, let button = item?.button {
+            iconKey = key
+            let image = NSImage(systemSymbolName: assertions.ids.isEmpty ? "cup.and.saucer" : "cup.and.saucer.fill",
+                                accessibilityDescription: "Keep Awake")
+            image?.isTemplate = true
+            button.title = title
+            StatusItemSpacing.setImage(image, of: item, flush: title.isEmpty)
+            button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        }
         item?.button?.toolTip = "Keep Awake — \(statusText ?? "")"
         item?.button?.setAccessibilityLabel("Keep Awake — \(statusText ?? "")")
         menuStatus?.title = statusText ?? "Keep Awake"

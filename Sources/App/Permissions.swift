@@ -47,7 +47,9 @@ final class AccessibilityWatcher {
     static let shared = AccessibilityWatcher()
 
     private var timer: Timer?
-    private(set) var lastKnown = Permissions.isAccessibilityTrusted
+    /// Lazy: the first query of the permission costs ~10 ms (a TCC lookup), and nothing needs
+    /// it at launch unless a running module waits for it.
+    private(set) lazy var lastKnown = Permissions.isAccessibilityTrusted
 
     private init() {
         DistributedNotificationCenter.default().addObserver(
@@ -61,8 +63,13 @@ final class AccessibilityWatcher {
 
     /// Starts or stops polling to match what the running modules need.
     func reevaluate() {
+        guard someoneIsWaiting else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
         check()
-        let shouldPoll = someoneIsWaiting && !Permissions.isAccessibilityTrusted
+        let shouldPoll = !lastKnown
         if shouldPoll, timer == nil {
             timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
                 self?.check()

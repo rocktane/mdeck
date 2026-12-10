@@ -15,6 +15,42 @@ import Cocoa
 ///   --clean-url <url>                          what Clean Links does with a link
 ///   --cleanlinks-hud <path>                    Clean Links' notice
 ///   --appearance dark|light
+///   --soak-appmonitor-panel [--render]         keep running with App Monitor's panel created but
+///                                              closed (`--render`: refreshed as if open), to
+///                                              watch memory with `heap`/`footprint`
+///   --soak-settings <page> [--note-change-hz <n>] keep running with a settings page built, hidden,
+///                                              optionally posting n status changes a second
+///
+/// Environment: `MDECK_TRACE_LAUNCH=1` prints launch timings; `MDECK_LAUNCH_PAUSE=<s>` sleeps
+/// before NSApplication starts, so `sample` can attach for the launch.
+
+/// `MDECK_TRACE_LAUNCH=1`: milliseconds and CPU time from process start to each launch step,
+/// on stderr.
+enum LaunchTrace {
+    static let enabled = ProcessInfo.processInfo.environment["MDECK_TRACE_LAUNCH"] != nil
+    private static let processStart: Date = {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.size
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        sysctl(&mib, 4, &info, &size, nil, 0)
+        let tv = info.kp_proc.p_starttime
+        return Date(timeIntervalSince1970: Double(tv.tv_sec) + Double(tv.tv_usec) / 1_000_000)
+    }()
+    private static var last = Date()
+
+    static func mark(_ step: String) {
+        guard enabled else { return }
+        let now = Date()
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        let cpu = Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000
+            + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1000
+        FileHandle.standardError.write(String(format: "launch %7.1f ms  (+%6.1f)  cpu %6.1f ms  %@\n",
+            now.timeIntervalSince(processStart) * 1000, now.timeIntervalSince(last) * 1000, cpu, step).data(using: .utf8)!)
+        last = now
+    }
+}
+
 enum Debug {
     static func handleFlags() -> Bool {
         let args = CommandLine.arguments
@@ -64,6 +100,7 @@ enum Debug {
             guard let monitor = ModuleManager.shared.module(id: "appmonitor") as? AppMonitorModule else { return true }
             let cpuUnitsValid = AppSampler.debugVerifyCPUTimeUnits()
             print(cpuUnitsValid ? "CPU time units PASSED" : "CPU time units FAILED")
+            monitor.debugDetailed = true
             monitor.start()
             DispatchQueue.main.asyncAfter(deadline: .now() + max(3, AppMonitorPrefs.refreshInterval + 0.5)) {
                 let snapshot = monitor.snapshot
@@ -156,6 +193,21 @@ enum Debug {
             NSApp.terminate(nil)
             return true
         }
+        if args.contains("--soak-appmonitor-panel") {
+            (ModuleManager.shared.module(id: "appmonitor") as? AppMonitorModule)?
+                .debugCreateHiddenPanel(render: args.contains("--render"))
+            return true
+        }
+        if let page = value(after: "--soak-settings") {
+            // Keeps running with the page built in a hidden settings window.
+            SettingsWindowController.shared.debugBuildHidden(page: page)
+            if let hz = value(after: "--note-change-hz").flatMap(Double.init) {
+                // Status changes as fast as asked: what the sidebar and pages do with each one.
+                let timer = Timer(timeInterval: 1 / hz, repeats: true) { _ in ModuleManager.shared.noteChange() }
+                RunLoop.main.add(timer, forMode: .common)
+            }
+            return true
+        }
         if let path = value(after: "--snapshot-settings") {
             SettingsWindowController.shared.show(page: value(after: "--page") ?? "general")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
@@ -227,6 +279,16 @@ enum Debug {
             }
             if let d = m as? DockLockModule {
                 expect(d.hasEdgeGuard == Permissions.isAccessibilityTrusted, "Dock Lock tap iff Accessibility")
+                expect(d.debugGuardingMatchesDisplays, "Dock Lock tap and edge poll run only while another display is guarded")
+                if let probe = DockEdgeGuard() {
+                    // A guarded rectangle far off any screen: enabled, yet it can never clamp.
+                    let far = CGRect(x: 100_000, y: 100_000, width: 100, height: 100)
+                    let idle = !probe.isEnabled
+                    probe.geometry = .init(guarded: [far], all: [far], edge: .bottom)
+                    let armed = probe.isEnabled
+                    probe.geometry = .init()
+                    expect(idle && armed && !probe.isEnabled, "Dock Lock tap enabled exactly while an edge is guarded")
+                }
             }
             if let c = m as? CleanLinksModule {
                 expect(c.watchMode != .stopped, "Clean Links watches the clipboard")

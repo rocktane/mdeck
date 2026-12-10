@@ -63,6 +63,7 @@ final class KeepAwakeSessionPanel: NSPanel {
         endTime.maxDate = now.addingTimeInterval(Double(KeepAwakePrefs.maximumMinutes * 60))
         if endTime.dateValue <= now { endTime.dateValue = now.addingTimeInterval(3600) }
         center()
+        AppMenu.installIfNeeded() // ⌘A/⌘C/⌘V in the duration field
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
     }

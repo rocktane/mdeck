@@ -5,6 +5,8 @@ import Cocoa
 /// stale state.
 final class StatusMenu: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    /// What the icon shows: redrawn only when this changes, not at every status change.
+    private var iconKey: String?
 
     override init() {
         super.init()
@@ -28,11 +30,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     /// Filled while at least one module runs, outlined when mdeck is doing nothing.
     @objc private func refreshIcon() {
         let active = !ModuleManager.shared.runningModules.isEmpty
+        let names = ModuleManager.shared.runningModules.map(\.name)
+        let key = "\(active) \(StatusItemSpacing.flushLeading) \(names)"
+        guard key != iconKey else { return }
+        iconKey = key
         let image = NSImage(systemSymbolName: active ? "square.grid.2x2.fill" : "square.grid.2x2",
                             accessibilityDescription: "mdeck")
         image?.isTemplate = true
         StatusItemSpacing.setImage(image, of: item)
-        let names = ModuleManager.shared.runningModules.map(\.name)
         item.button?.toolTip = names.isEmpty ? "mdeck — no module running" : "mdeck — " + names.joined(separator: ", ")
     }
 

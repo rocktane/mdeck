@@ -26,7 +26,20 @@ final class DockEdgeGuard {
     /// How far short of the edge the pointer is stopped. The Dock needs the very last row.
     private static let margin: CGFloat = 2
 
-    var geometry = Geometry()
+    /// The tap only runs while there is an edge to guard: with a single display, or with the
+    /// target display gone, every mouse move would otherwise wake mdeck's main thread — and
+    /// make the WindowServer wait for its answer — for nothing.
+    var geometry = Geometry() {
+        didSet { updateEnabled() }
+    }
+
+    var isEnabled: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
+
+    private func updateEnabled() {
+        guard let tap else { return }
+        let wanted = !geometry.guarded.isEmpty
+        if CGEvent.tapIsEnabled(tap: tap) != wanted { CGEvent.tapEnable(tap: tap, enable: wanted) }
+    }
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -55,7 +68,7 @@ final class DockEdgeGuard {
         self.tap = tap
         source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
+        updateEnabled()
     }
 
     deinit {
@@ -67,7 +80,7 @@ final class DockEdgeGuard {
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         // The system disables a tap it finds too slow; re-arm instead of dying silently.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            updateEnabled()
             return Unmanaged.passUnretained(event)
         }
         if let clamped = Self.clamp(event.location, geometry) {

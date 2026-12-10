@@ -37,7 +37,8 @@ App/
   Permissions         — AX helpers + AccessibilityWatcher (polls only while a running module waits for AX)
   Prefs               — @Pref wrapper, AppPrefs
 Settings/             — split-view window: sidebar (General + modules), ModulePageView, GeneralPageView
-Shared/               — SettingsRow/ActionSwitch/RowsView, AppListView, ShortcutRecorder, Shortcut, HotkeyManager
+Shared/               — SettingsRow/ActionSwitch/RowsView, AppListView, ShortcutRecorder, Shortcut, HotkeyManager,
+                        Subprocess (posix_spawn helper; prefer it to Process for recurring work)
 Modules/
   NightShiftFocus/    — CoreBrightness bridge (private API), ColorController (suspend/restore), store
   Altty/              — the Altty switcher (see ../altty/CLAUDE.md for its internals)

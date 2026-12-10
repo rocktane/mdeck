@@ -50,9 +50,6 @@ final class DockLockModule: Module {
         observe(NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification) { [weak self] _ in
             self?.displaysChanged()
         }
-        edgeTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-            self?.refreshGeometry()
-        }
         installGuard()
         displaysChanged()
     }
@@ -69,6 +66,11 @@ final class DockLockModule: Module {
 
     #if DEBUG
     var hasEdgeGuard: Bool { edgeGuard != nil }
+    /// The tap and the edge poll run only while another display's edge is guarded.
+    var debugGuardingMatchesDisplays: Bool {
+        let guarding = targetDisplay != nil && displays.count > 1
+        return (edgeGuard?.isEnabled ?? false) == (guarding && edgeGuard != nil) && (edgeTimer != nil) == guarding
+    }
     #endif
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name,
@@ -117,7 +119,21 @@ final class DockLockModule: Module {
                                               edge: DockEdge.current)
         let changed = displays != previous || (edgeGuard.map { $0.geometry != geometry } ?? false)
         edgeGuard?.geometry = geometry
+        updateEdgeTimer(guarding: !guarded.isEmpty)
         if changed { ModuleManager.shared.noteChange() }
+    }
+
+    /// The Dock's edge has no change notification: poll it, but only while an edge is guarded.
+    private func updateEdgeTimer(guarding: Bool) {
+        if guarding, isRunning, edgeTimer == nil {
+            let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in self?.refreshGeometry() }
+            timer.tolerance = 2
+            RunLoop.main.add(timer, forMode: .common)
+            edgeTimer = timer
+        } else if !guarding || !isRunning {
+            edgeTimer?.invalidate()
+            edgeTimer = nil
+        }
     }
 
     private func returnDockIfNeeded() {

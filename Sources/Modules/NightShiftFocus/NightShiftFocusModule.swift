@@ -78,9 +78,12 @@ final class NightShiftFocusModule: Module {
         if isRunning { sync() }
     }
 
+    /// Runs at every app switch: the menu and sidebar only hear about it when the status
+    /// changed, not for each activation.
     private func sync() {
+        let before = statusText
         controller.update(shouldSuppress: activeWatchedApp != nil)
-        ModuleManager.shared.noteChange()
+        if statusText != before { ModuleManager.shared.noteChange() }
     }
 
     var statusText: String? {
