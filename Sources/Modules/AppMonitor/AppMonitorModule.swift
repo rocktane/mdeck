@@ -205,6 +205,8 @@ final class AppMonitorModule: NSObject, Module {
     func debugCreateHiddenPanel(render: Bool) {
         if panel == nil { panel = AppMonitorPanel() }
         panel?.debugAlwaysRender = render
+        // Rendering as if open needs what an open panel gets: per-application samples.
+        debugDetailed = render
     }
     var debugStatusItem: NSStatusItem? { item }
     func debugVerifyPanelBehavior() -> Bool {
