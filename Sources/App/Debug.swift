@@ -273,6 +273,16 @@ enum Debug {
             }
             if let d = m as? DockLockModule {
                 expect(d.hasEdgeGuard == Permissions.isAccessibilityTrusted, "Dock Lock tap iff Accessibility")
+                expect(d.debugGuardingMatchesDisplays, "Dock Lock tap and edge poll run only while another display is guarded")
+                if let probe = DockEdgeGuard() {
+                    // A guarded rectangle far off any screen: enabled, yet it can never clamp.
+                    let far = CGRect(x: 100_000, y: 100_000, width: 100, height: 100)
+                    let idle = !probe.isEnabled
+                    probe.geometry = .init(guarded: [far], all: [far], edge: .bottom)
+                    let armed = probe.isEnabled
+                    probe.geometry = .init()
+                    expect(idle && armed && !probe.isEnabled, "Dock Lock tap enabled exactly while an edge is guarded")
+                }
             }
             if let c = m as? CleanLinksModule {
                 expect(c.watchMode != .stopped, "Clean Links watches the clipboard")
