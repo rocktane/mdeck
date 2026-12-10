@@ -19,7 +19,13 @@ enum LaunchAtLogin {
     /// `status` is exactly the thing that cannot be trusted. Both calls are idempotent, and a
     /// refusal here is not worth an alert at every boot.
     static func reconcile() {
+        #if DEBUG
+        // A debug build runs from build/ and shares the bundle id: registering it would point
+        // the user's login item at the build folder (and unregistering would drop it).
+        return
+        #else
         try? apply(AppPrefs.launchAtLogin)
+        #endif
     }
 
     private static func apply(_ enabled: Bool) throws {
