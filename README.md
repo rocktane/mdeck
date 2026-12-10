@@ -73,7 +73,8 @@ or the side the Dock is on). There is no setting for that, so Dock Lock:
 
 1. **holds the pointer two points short of the Dock edge of every other display**, through a
    HID-level event tap on mouse moves and drags. Only outer edges are guarded: where another
-   display continues past the edge (a screen stacked below), the pointer crosses freely.
+   display continues past the edge (a screen stacked below), the pointer crosses freely. With a
+   single display, or the target disconnected, the tap is disabled and sees no events.
 2. **brings the Dock back** a couple of seconds after a display change (screen plugged in, wake,
    main display changed) by doing what a user would — pushing the pointer against the target
    display’s edge — then returns the pointer where it was. Also available as **Move Dock Now**.

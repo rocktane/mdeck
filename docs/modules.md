@@ -130,7 +130,8 @@ permission required. Construction and the settings view are inert.
 
 `start()` owns one NSStatusItem (the dot, with its own menu), one repeating timer (common run-loop
 modes) and one workspace wake observer. Checks run on a serial utility queue, at most one at a
-time: a tick while a ping is in flight is skipped. `PingProbe` runs `/sbin/ping -c 1 -n -q -t`
+time: a tick while a ping is in flight is skipped. `PingProbe` runs (through `Subprocess`, a bare
+`posix_spawn`, ~10x cheaper than `Process`) `/sbin/ping -c 1 -n -q -t`
 (`/sbin/ping6` for IPv6 literals, which has no `-t`) with `--` before the host, and terminates
 the process at timeout + 0.5 s, so name resolution is bounded too. `PingTarget.normalize` reduces
 input to a host and rejects anything outside letters, digits and `.-_:%`, or starting with `-`.
@@ -169,7 +170,21 @@ management to handle helpers; detached subprocesses may survive. mdeck's own ter
 are disabled. Force Quit does not broadcast signals to unrelated or shared services.
 
 The refresh interval is configurable (1, 2, 5 or 10 seconds; default 2) and changes take effect
-while running. Each ranking shows at most six applications, and the panel height fits its rows. The panel is
+while running. While the panel is closed a refresh reads only the two host counters the gauges
+draw; per-process sampling (every process, LaunchServices for the application list, `/bin/ps` for
+services) runs only while the panel is open or about to open. Clicking the gauges takes a fresh
+per-application sample and shows the panel when it lands; CPU differences restart from it, so
+the CPU column reads "Measuring…" until a follow-up sample one second later. The gauge image is
+redrawn only when a bar moves by at least one Retina pixel.
+
+The panel builds at most six rows per column once and reconfigures them; a closed panel is not
+laid out. Rebuilding rows at each refresh leaked: AppKit keeps the dependency contexts that each
+new control registers attached to the long-lived window. The same holds for any view rebuilt on
+a recurring event in a window that lives on (the settings sidebar updates its dots in place):
+`--soak-appmonitor-panel [--render]` and `--soak-settings <page> --note-change-hz <n>` keep the
+debug build running for `heap <pid> -s | grep NSKeyValueDependency` to stay flat.
+
+Each ranking shows at most six applications, and the panel height fits its rows. The panel is
 640 pt wide (two 296 pt columns): names and process counts truncate, values never do, and the
 lifecycle test checks "100.0%" and "12.21 GB" beside a long name with and without the hovered
 quit buttons.
